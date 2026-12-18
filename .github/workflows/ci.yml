@@ -1,0 +1,260 @@
+name: Image Builder & Packaging CI
+
+on:
+  push:
+    branches:
+      - staging
+      - main
+  pull_request:
+    branches:
+      - staging
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gecko-images-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-and-workflow-lint:
+    name: Shell, Workflow & Repo Hygiene Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Install shellcheck and actionlint
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends shellcheck
+          ACTIONLINT_VER="1.7.7"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin actionlint
+          actionlint -version
+
+      - name: Check bash syntax (strict)
+        run: |
+          bash -n \
+            scripts/build-local.sh \
+            scripts/build-deb.sh \
+            stages/99-gecko/00-run.sh \
+            stages/99-gecko/files/usr/local/sbin/gecko-bootstrap-once \
+            packaging/DEBIAN/postinst \
+            packaging/DEBIAN/prerm \
+            tests/helpers/mock_bin.bash
+
+      - name: ShellCheck test helpers (strict)
+        run: shellcheck tests/helpers/mock_bin.bash
+
+      - name: ShellCheck production scripts (advisory)
+        continue-on-error: true
+        run: |
+          shellcheck \
+            scripts/build-local.sh \
+            scripts/build-deb.sh \
+            stages/99-gecko/00-run.sh \
+            stages/99-gecko/files/usr/local/sbin/gecko-bootstrap-once \
+            packaging/DEBIAN/postinst \
+            packaging/DEBIAN/prerm
+
+      - name: Validate CI workflow with actionlint (strict)
+        run: actionlint .github/workflows/ci.yml
+
+      - name: Validate all workflows with actionlint (advisory)
+        continue-on-error: true
+        run: actionlint
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python lint & test tools
+        run: pip install pytest ruff mypy
+
+      - name: Lint and type-check validator tests
+        run: |
+          ruff check tests/
+          mypy --follow-imports=silent tests/
+
+      - name: Run repository hygiene checks
+        run: pytest tests/test_repo_hygiene.py -v
+
+  unit-and-bats:
+    name: Bats-Core & Declarative Validators
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init private gecko submodule (when deploy key available)
+        env:
+          DEPLOY_KEY: ${{ secrets.GECKO_DEPLOY_KEY }}
+          SSH_AUTH_SOCK: /tmp/ssh_agent.sock
+        run: |
+          if [ -n "$DEPLOY_KEY" ]; then
+            ssh-agent -a "$SSH_AUTH_SOCK" > /dev/null
+            ssh-add - <<< "$DEPLOY_KEY"
+            mkdir -p ~/.ssh
+            ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+            git submodule update --init --recursive gecko
+            echo "HAS_SUBMODULE=true" >> "$GITHUB_ENV"
+          else
+            echo "GECKO_DEPLOY_KEY not available (fork PR); skipping private submodule checks."
+            echo "HAS_SUBMODULE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install bats-core, gnupg2, systemd, and dos2unix
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends bats gnupg2 systemd dos2unix
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pytest
+        run: pip install pytest
+
+      - name: Run core bats-core suites
+        run: |
+          bats \
+            tests/bats/smoke.bats \
+            tests/bats/build_local.bats \
+            tests/bats/stage_99_gecko.bats
+
+      - name: Run .deb packaging bats suite & full declarative validators
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          bats tests/bats/build_deb.bats
+          pytest tests/ -v
+
+  deb-and-bookworm-smoke:
+    name: .deb Build, APT Sign & Bookworm Container Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init private gecko submodule (when deploy key available)
+        env:
+          DEPLOY_KEY: ${{ secrets.GECKO_DEPLOY_KEY }}
+          SSH_AUTH_SOCK: /tmp/ssh_agent.sock
+        run: |
+          if [ -n "$DEPLOY_KEY" ]; then
+            ssh-agent -a "$SSH_AUTH_SOCK" > /dev/null
+            ssh-add - <<< "$DEPLOY_KEY"
+            mkdir -p ~/.ssh
+            ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+            git submodule update --init --recursive gecko
+            echo "HAS_SUBMODULE=true" >> "$GITHUB_ENV"
+          else
+            echo "GECKO_DEPLOY_KEY not available (fork PR); skipping .deb smoke build."
+            echo "HAS_SUBMODULE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Debian packaging tools
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg2
+
+      - name: Build armhf and arm64 .deb packages
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          chmod +x scripts/build-deb.sh
+          ./scripts/build-deb.sh --arch armhf --out out/deb --version 0.0.0-ci
+          ./scripts/build-deb.sh --arch arm64 --out out/deb --version 0.0.0-ci
+          ( cd out/deb && sha256sum -c gecko-agent_0.0.0-ci-1_armhf.sha256 )
+          ( cd out/deb && sha256sum -c gecko-agent_0.0.0-ci-1_arm64.sha256 )
+
+      - name: Verify .deb Python source parity
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          git -C gecko ls-files '*.py' | grep -v '^tests/' | sort > /tmp/src.txt
+          for deb in out/deb/*.deb; do
+            dpkg-deb -c "$deb" | awk '{print $6}' | grep '^\./opt/gecko/.*\.py$' \
+              | sed 's|^\./opt/gecko/||' | sort > /tmp/pkg.txt
+            diff -u /tmp/src.txt /tmp/pkg.txt
+          done
+
+      - name: Offline APT repository index & ephemeral GPG sign/verify smoke
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          TMP_GNUPG="$(mktemp -d)"
+          chmod 700 "$TMP_GNUPG"
+          export GNUPGHOME="$TMP_GNUPG"
+
+          gpg --batch --gen-key <<'KEYEOF'
+          %no-protection
+          Key-Type: RSA
+          Key-Length: 2048
+          Name-Real: Gecko CI Ephemeral APT Key
+          Name-Email: ci@gecko.invalid
+          Expire-Date: 1d
+          %commit
+          KEYEOF
+
+          mkdir -p /tmp/apt-smoke/pool/main/g/gecko-agent \
+                   /tmp/apt-smoke/dists/stable/main/binary-armhf \
+                   /tmp/apt-smoke/dists/stable/main/binary-arm64
+          cp out/deb/*.deb /tmp/apt-smoke/pool/main/g/gecko-agent/
+
+          cd /tmp/apt-smoke
+          dpkg-scanpackages --multiversion --arch armhf pool/ > dists/stable/main/binary-armhf/Packages
+          gzip -9c dists/stable/main/binary-armhf/Packages > dists/stable/main/binary-armhf/Packages.gz
+          dpkg-scanpackages --multiversion --arch arm64 pool/ > dists/stable/main/binary-arm64/Packages
+          gzip -9c dists/stable/main/binary-arm64/Packages > dists/stable/main/binary-arm64/Packages.gz
+
+          cd /tmp/apt-smoke/dists/stable
+          cat > Release <<EOF
+          Origin: Gecko Signage CI
+          Label: Gecko Signage CI APT
+          Suite: stable
+          Codename: stable
+          Architectures: armhf arm64
+          Components: main
+          Date: $(date -Ru)
+          EOF
+          apt-ftparchive release . >> Release
+          gpg --batch --yes --armor --detach-sign --output Release.gpg Release
+          gpg --batch --yes --armor --clearsign --output InRelease Release
+
+          gpg --verify Release.gpg Release
+          gpg --verify InRelease
+          rm -rf "$TMP_GNUPG" /tmp/apt-smoke
+
+      - name: Verify .deb and Bookworm dependencies in debian:bookworm-slim container
+        if: env.HAS_SUBMODULE == 'true'
+        run: |
+          docker run --rm \
+            -v "$PWD/out/deb:/debs:ro" \
+            debian:bookworm-slim \
+            bash -euo pipefail -c '
+              dpkg-deb -I /debs/gecko-agent_0.0.0-ci-1_arm64.deb
+              dpkg-deb -c /debs/gecko-agent_0.0.0-ci-1_arm64.deb | grep -q "/opt/gecko/agent_main.py"
+              dpkg-deb -c /debs/gecko-agent_0.0.0-ci-1_arm64.deb | grep -q "/etc/systemd/system/gecko-agent.service"
+              apt-get update -qq
+              apt-get install --simulate --no-install-recommends \
+                python3 python3-venv python3-pip \
+                git rsync ca-certificates curl \
+                xserver-xorg xinit openbox x11-xserver-utils xserver-xorg-legacy dbus-x11 \
+                unclutter fonts-dejavu fonts-liberation \
+                libgles2-mesa libgl1-mesa-dri chromium > /dev/null
+              echo "Bookworm package simulation passed."
+            '

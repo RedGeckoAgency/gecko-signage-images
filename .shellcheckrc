@@ -1,0 +1,3 @@
+# ShellCheck configuration for gecko-signage-images
+# Allow sourcing external/dynamic pi-gen helper scripts (e.g., on_chroot)
+disable=SC1091

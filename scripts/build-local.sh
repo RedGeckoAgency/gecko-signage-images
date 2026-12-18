@@ -11,35 +11,6 @@
 #    MAX_RETRIES      build retry count (default: 3)
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
-cd "$(dirname "$0")/.."
-
-echo "Geckos build-local $(date --iso-8601=seconds)"
-
-PIGEN_REF_ARMHF="${PIGEN_REF_ARMHF:-2025-05-13-raspios-bookworm-armhf}"
-PIGEN_REF_ARM64="${PIGEN_REF_ARM64:-2025-05-13-raspios-bookworm-arm64}"
-
-ONLY_ARCH="${ONLY_ARCH:-both}"
-
-if command -v apt-get >/dev/null 2>&1; then
-  sudo apt-get update -y
-  sudo apt-get install -y --no-install-recommends \
-    git rsync xz-utils bmap-tools qemu-user-static pigz dos2unix >/dev/null || true
-fi
-
-if [ ! -d "gecko/.git" ]; then
-  git submodule update --init --recursive gecko
-fi
-
-WORKDIR="$(pwd)"
-OUTDIR="$WORKDIR/out"
-rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
-
-if [ ! -d "$WORKDIR/gecko" ]; then
-  echo "ERROR: expected ./gecko folder (submodule or copied)."
-  exit 1
-fi
-
-TEMPLATE_CONFIG_DIR="$WORKDIR/config"
 
 ensure_cfg () {
   local file="$1" key="$2" val="$3"
@@ -331,19 +302,55 @@ EOF
   ls -lh "$RUN_OUT" || true
 }
 
-case "$ONLY_ARCH" in
-  armhf)
-    build_one "$PIGEN_REF_ARMHF" "armhf"
-    ;;
-  arm64)
-    build_one "$PIGEN_REF_ARM64" "arm64"
-    ;;
-  both|*)
-    build_one "$PIGEN_REF_ARMHF" "armhf"
-    build_one "$PIGEN_REF_ARM64" "arm64"
-    ;;
-esac
+main () {
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-echo
-echo "All done! Final outputs:"
-find "$OUTDIR" -maxdepth 2 -type f -printf "%P\t%k KB\n" | sort
+  echo "Geckos build-local $(date --iso-8601=seconds)"
+
+  PIGEN_REF_ARMHF="${PIGEN_REF_ARMHF:-2025-05-13-raspios-bookworm-armhf}"
+  PIGEN_REF_ARM64="${PIGEN_REF_ARM64:-2025-05-13-raspios-bookworm-arm64}"
+
+  ONLY_ARCH="${ONLY_ARCH:-both}"
+
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update -y
+    sudo apt-get install -y --no-install-recommends \
+      git rsync xz-utils bmap-tools qemu-user-static pigz dos2unix >/dev/null || true
+  fi
+
+  if [ ! -d "gecko/.git" ]; then
+    git submodule update --init --recursive gecko
+  fi
+
+  WORKDIR="$(pwd)"
+  OUTDIR="$WORKDIR/out"
+  rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
+
+  if [ ! -d "$WORKDIR/gecko" ]; then
+    echo "ERROR: expected ./gecko folder (submodule or copied)."
+    exit 1
+  fi
+
+  TEMPLATE_CONFIG_DIR="$WORKDIR/config"
+
+  case "$ONLY_ARCH" in
+    armhf)
+      build_one "$PIGEN_REF_ARMHF" "armhf"
+      ;;
+    arm64)
+      build_one "$PIGEN_REF_ARM64" "arm64"
+      ;;
+    both|*)
+      build_one "$PIGEN_REF_ARMHF" "armhf"
+      build_one "$PIGEN_REF_ARM64" "arm64"
+      ;;
+  esac
+
+  echo
+  echo "All done! Final outputs:"
+  find "$OUTDIR" -maxdepth 2 -type f -printf "%P\t%k KB\n" | sort
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

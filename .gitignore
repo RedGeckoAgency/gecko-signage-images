@@ -10,3 +10,6 @@ out/
 
 # local md files
 *.local.md
+
+# local IDE Python type-checker config (Windows venv path)
+pyrefly.toml
