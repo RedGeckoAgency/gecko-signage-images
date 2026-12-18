@@ -23,7 +23,7 @@ teardown() {
 }
 
 _run_build_one() {
-  ( set -euo pipefail; build_one "$@" )
+  bash -euo pipefail -c 'source "$REPO_ROOT/scripts/build-local.sh"; build_one "$1" "$2"' _ "$@"
 }
 
 # Helper to build an isolated fake workspace + mock docker/git/sleep/sudo binaries
@@ -32,6 +32,7 @@ _setup_fake_build_env() {
   WORKDIR="$TEST_TMP/work"
   OUTDIR="$TEST_TMP/out"
   TEMPLATE_CONFIG_DIR="$WORKDIR/config"
+  export WORKDIR OUTDIR TEMPLATE_CONFIG_DIR
   mkdir -p "$WORKDIR/stages/99-gecko/files" "$WORKDIR/gecko/tools" "$OUTDIR"
 
   cat > "$WORKDIR/stages/99-gecko/00-run.sh" <<'EOF'
@@ -320,7 +321,8 @@ EOF
 
   # Collision error fails the build
   rm -rf "$OUTDIR/arm64"
-  CLEAN_BUILD=1 GITHUB_REF_NAME="" FAKE_COLLISION=1 run _run_build_one "ref-tag" "arm64"
+  run env CLEAN_BUILD=1 GITHUB_REF_NAME="" FAKE_COLLISION=1 \
+    bash -euo pipefail -c 'source "$REPO_ROOT/scripts/build-local.sh"; build_one "$1" "$2"' _ "ref-tag" "arm64"
   [ "$status" -eq 1 ]
   [[ "$output" == *"ERROR: rename collision"* ]]
 }

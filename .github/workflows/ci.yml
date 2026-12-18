@@ -247,8 +247,9 @@ jobs:
             debian:bookworm-slim \
             bash -euo pipefail -c '
               dpkg-deb -I /debs/gecko-agent_0.0.0-ci-1_arm64.deb
-              dpkg-deb -c /debs/gecko-agent_0.0.0-ci-1_arm64.deb | grep -q "/opt/gecko/agent_main.py"
-              dpkg-deb -c /debs/gecko-agent_0.0.0-ci-1_arm64.deb | grep -q "/etc/systemd/system/gecko-agent.service"
+              DEB_CONTENTS="$(dpkg-deb -c /debs/gecko-agent_0.0.0-ci-1_arm64.deb)"
+              grep -q "/opt/gecko/agent_main.py" <<< "$DEB_CONTENTS"
+              grep -q "/etc/systemd/system/gecko-agent.service" <<< "$DEB_CONTENTS"
               apt-get update -qq
               apt-get install --simulate --no-install-recommends \
                 python3 python3-venv python3-pip \

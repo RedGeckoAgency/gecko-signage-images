@@ -53,8 +53,8 @@ mock_cmd_script() {
   local name="$1"
   local target="$MOCK_BIN/$name"
   {
-    echo '#!/usr/bin/env bash'
-    echo "printf '%s\n' \"\$*\" >> \"${MOCK_LOG_DIR}/${name}.log\""
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf "printf '%%s\\\\n' \"\$*\" >> \"%s/%s.log\"\n" "${MOCK_LOG_DIR}" "${name}"
     cat
   } > "$target"
   chmod +x "$target"
